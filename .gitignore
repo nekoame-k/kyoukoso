@@ -1,0 +1,11 @@
+# トークンやprivateデータをpublic側へ入れない
+.env
+.env.*
+routines.json
+days/
+
+# 個人情報・運用の内部資料を公開しない（手元には残る）
+CLAUDE.md
+Codexへの依頼文.md
+設計書_きょうこそ_v1.md
+tests/

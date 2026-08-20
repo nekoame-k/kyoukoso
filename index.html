@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#232347" />
+    <meta name="description" content="できなかったことを責めず、やることを明日へつなぐ毎日用TODOアプリ" />
+    <meta name="robots" content="noindex, nofollow" />
+    <meta name="referrer" content="no-referrer" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://api.github.com; img-src 'self' data:; style-src 'self'; script-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'" />
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link rel="icon" href="./assets/icon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+    <title>きょうこそ⭐</title>
+  </head>
+  <body>
+    <a class="skip-link" href="#main-content">やることへ移動</a>
+
+    <main id="main-content" class="site-shell">
+      <h1 class="sr-only">きょうこそ⭐</h1>
+
+      <section id="setup-view" class="center-view" aria-labelledby="setup-title" hidden>
+        <div class="setup-card">
+          <img class="setup-star" src="./assets/hoshinoko-day.svg" alt="" width="58" height="58" />
+          <h2 id="setup-title">はじめまして⭐</h2>
+          <p>GitHubの合鍵（トークン）をおしえてね。合鍵のつくりかたは、設計書の『セットアップ手順』を見てね</p>
+          <form id="setup-form" novalidate>
+            <label class="sr-only" for="token-input">GitHubの合鍵（トークン）</label>
+            <input id="token-input" type="password" autocomplete="off" spellcheck="false" />
+            <button id="token-submit" class="primary-button" type="submit">おぼえる</button>
+          </form>
+          <p id="setup-error" class="form-error" role="alert"></p>
+          <button id="forget-token" class="text-button" type="button" hidden>合鍵をわすれる</button>
+        </div>
+      </section>
+
+      <section id="loading-view" class="center-view" aria-live="polite" hidden>
+        <div class="loading-card">
+          <img src="./assets/hoshinoko-day.svg" alt="" width="48" height="48" />
+          <p>きょうの子たちをよんでいるよ</p>
+        </div>
+      </section>
+
+      <section id="load-error-view" class="center-view" aria-labelledby="load-error-message" hidden>
+        <div class="loading-card error-card">
+          <img src="./assets/hoshinoko-night.svg" alt="" width="48" height="48" />
+          <p id="load-error-message" class="load-error-text"></p>
+          <button id="reload-button" class="primary-button" type="button">もういちどひらく</button>
+        </div>
+      </section>
+
+      <section id="app-view" class="app-view" aria-label="きょうとあしたのやること" hidden>
+        <div class="mobile-tabs" role="tablist" aria-label="ひらく日">
+          <button id="today-tab" class="mobile-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="today-page">きょう</button>
+          <button id="tomorrow-tab" class="mobile-tab" type="button" role="tab" aria-selected="false" aria-controls="tomorrow-page">あした</button>
+        </div>
+
+        <div id="book" class="book" data-mobile-page="today">
+          <section id="today-page" class="day-page today-page" role="tabpanel" aria-labelledby="today-tab today-heading">
+            <header class="day-header">
+              <div>
+                <h2 id="today-heading">きょう</h2>
+                <p id="today-date" class="day-date"></p>
+              </div>
+              <img class="hoshinoko" src="./assets/hoshinoko-day.svg" alt="" width="44" height="44" />
+            </header>
+
+            <p id="today-praise" class="praise" hidden>きょうもよくがんばったね</p>
+            <div id="today-tasks" class="task-list" aria-live="polite"></div>
+
+            <div class="candy-counter" aria-label="できた数">
+              <span>できた</span>
+              <div id="candy-list" class="candy-list" aria-hidden="true"></div>
+            </div>
+
+            <form id="today-add-form" class="add-form" novalidate>
+              <label class="sr-only" for="today-input">きょうのやることをかく</label>
+              <input id="today-input" type="text" maxlength="120" placeholder="やることをかく" autocomplete="off" />
+              <button type="submit" aria-label="きょうにやることを追加">＋</button>
+            </form>
+            <p id="today-input-error" class="input-error" role="alert"></p>
+          </section>
+
+          <section id="tomorrow-page" class="day-page tomorrow-page" role="tabpanel" aria-labelledby="tomorrow-tab tomorrow-heading">
+            <header class="day-header">
+              <div>
+                <h2 id="tomorrow-heading">あした</h2>
+                <p id="tomorrow-date" class="day-date"></p>
+              </div>
+              <img class="hoshinoko" src="./assets/hoshinoko-night.svg" alt="" width="44" height="44" />
+            </header>
+
+            <div id="tomorrow-tasks" class="task-list" aria-live="polite"></div>
+            <p class="tomorrow-note">ルーティンはあさになると自動でならぶよ</p>
+
+            <form id="tomorrow-add-form" class="add-form" novalidate>
+              <label class="sr-only" for="tomorrow-input">あしたのやることをかく</label>
+              <input id="tomorrow-input" type="text" maxlength="120" placeholder="やることをかく" autocomplete="off" />
+              <button type="submit" aria-label="あしたにやることを追加">＋</button>
+            </form>
+            <p id="tomorrow-input-error" class="input-error" role="alert"></p>
+          </section>
+        </div>
+
+        <p id="save-status" class="sr-only" aria-live="polite"></p>
+        <div id="save-error" class="save-error" role="alert" hidden>
+          <span id="save-error-message"></span>
+          <button id="retry-save" type="button">もういちど</button>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="./js/app.mjs"></script>
+  </body>
+</html>
