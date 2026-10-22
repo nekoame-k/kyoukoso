@@ -1,23 +1,24 @@
 import {
-  createEmptyDay,
   createSingleTask,
   ensureTaskAtEnd,
   formatJapaneseDate,
-  generateTodayData,
   getTomorrowDateString,
-  isSameDayData,
   normalizeDay,
   prepareTaskForTomorrow,
   removeTask,
   setTaskDone,
+  renameTask,
+  taskRevision,
+  visibleDays,
   toLocalDateString,
 } from "./core.mjs";
 import {
   GithubApi,
-  GithubApiError,
   GithubAuthError,
-  isConflictError,
 } from "./github-api.mjs";
+import {
+  fetchDay as readDay, ensureTodayGenerated as generateDay, mutateDay, moveTask,
+} from "./day-store.mjs";
 
 export const OWNER = "nekoame-k";
 export const DATA_REPO = "kyoukoso-data";
@@ -58,6 +59,13 @@ const elements = {
   saveError: document.querySelector("#save-error"),
   saveErrorMessage: document.querySelector("#save-error-message"),
   retrySave: document.querySelector("#retry-save"),
+  refreshDay: document.querySelector("#refresh-day"),
+  editDialog: document.querySelector("#edit-dialog"),
+  editForm: document.querySelector("#edit-form"),
+  editInput: document.querySelector("#edit-input"),
+  editError: document.querySelector("#edit-error"),
+  editNote: document.querySelector("#edit-note"),
+  editCancel: document.querySelector("#edit-cancel"),
 };
 
 const state = {
@@ -70,6 +78,11 @@ const state = {
   isSaving: false,
   pendingRetry: null,
   mobilePage: "today",
+  isLoading: false,
+  saveState: "saved",
+  refreshRequested: false,
+  refreshError: false,
+  editing: null,
 };
 
 function showOnly(view) {
@@ -106,144 +119,63 @@ function showApp() {
   render();
 }
 
-async function fetchDay(date) {
-  const file = await state.api.getJsonFile(`days/${date}.json`);
-  return file
-    ? { exists: true, sha: file.sha, data: normalizeDay(file.data, date, false) }
-    : { exists: false, sha: null, data: createEmptyDay(date, false) };
-}
-
-async function fetchPreviousDay(today) {
-  const entries = await state.api.listDirectory("days");
-  const latestName = entries
-    .filter((entry) => entry?.type === "file" && /^\d{4}-\d{2}-\d{2}\.json$/.test(entry.name))
-    .map((entry) => entry.name.slice(0, 10))
-    .filter((date) => date < today)
-    .sort()
-    .at(-1);
-
-  if (!latestName) {
-    return createEmptyDay(today, true);
+async function loadApp({ background = false } = {}) {
+  if (state.isLoading || state.isSaving || state.pendingRetry || state.editing) {
+    state.refreshRequested = true;
+    return;
   }
-
-  const previous = await state.api.getJsonFile(`days/${latestName}.json`);
-  return previous
-    ? normalizeDay(previous.data, latestName, true)
-    : createEmptyDay(latestName, true);
-}
-
-async function ensureTodayGenerated(record) {
-  if (record.data.generated) {
-    return record;
-  }
-
-  const routinesFile = await state.api.getJsonFile("routines.json");
-  if (!routinesFile || !Array.isArray(routinesFile.data?.routines)) {
-    throw new GithubApiError("routines.json is missing or invalid");
-  }
-
-  const previousDay = await fetchPreviousDay(state.dates.today);
-  let current = record;
-
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    if (current.data.generated) {
-      return current;
-    }
-
-    const nextData = generateTodayData({
-      existingDay: current.data,
-      routines: routinesFile.data.routines,
-      previousDay,
-      today: state.dates.today,
-    });
-
-    try {
-      const saved = await state.api.putJsonFile(`days/${state.dates.today}.json`, nextData, {
-        sha: current.sha,
-        message: `今日をつくる: ${state.dates.today}`,
-      });
-      return { exists: true, sha: saved.sha, data: nextData };
-    } catch (error) {
-      if (!isConflictError(error) || attempt === 1) {
-        throw error;
-      }
-      current = await fetchDay(state.dates.today);
-    }
-  }
-
-  return current;
-}
-
-async function loadApp() {
   const token = localStorage.getItem(TOKEN_STORAGE_KEY);
   if (!token) {
     showSetup();
     return;
   }
 
-  showLoading();
+  state.isLoading = true;
+  state.refreshRequested = false;
+  state.refreshError = false;
   state.api = new GithubApi({ owner: OWNER, repo: DATA_REPO, token });
   const now = new Date();
-  state.dates.today = toLocalDateString(now);
-  state.dates.tomorrow = getTomorrowDateString(now);
+  const dates = { today: toLocalDateString(now), tomorrow: getTomorrowDateString(now) };
+  if (!background) showLoading();
+  else render();
 
   try {
-    const todayRecord = await fetchDay(state.dates.today);
-    state.records.today = await ensureTodayGenerated(todayRecord);
-    state.records.tomorrow = await fetchDay(state.dates.tomorrow);
-    state.pendingRetry = null;
+    const [todayRecord, tomorrowRecord] = await Promise.all([
+      readDay(state.api, dates.today), readDay(state.api, dates.tomorrow),
+    ]);
+    const generated = await generateDay(state.api, dates.today, todayRecord);
+    const [todayData, tomorrowData] = visibleDays([generated.data, tomorrowRecord.data]);
+    state.dates = dates;
+    state.records.today = { ...generated, data: todayData };
+    state.records.tomorrow = { ...tomorrowRecord, data: tomorrowData };
+    state.saveState = "saved";
     showApp();
   } catch (error) {
-    if (error instanceof GithubAuthError) {
-      showSetup(AUTH_EXPIRED_MESSAGE);
-      return;
-    }
-    showLoadError();
+    if (error instanceof GithubAuthError) showSetup(AUTH_EXPIRED_MESSAGE);
+    else if (background && state.records.today) state.refreshError = true;
+    else showLoadError();
+  } finally {
+    state.isLoading = false;
+    if (!elements.appView.hidden) render();
   }
 }
 
-function recordKeyForDate(date) {
-  return date === state.dates.today ? "today" : "tomorrow";
+function canStartAction() {
+  if (state.isLoading || state.isSaving || state.pendingRetry) return false;
+  if (state.dates.today !== toLocalDateString()) {
+    loadApp({ background: true });
+    return false;
+  }
+  return true;
 }
 
-async function persistDayMutation({ date, mutate, message, refresh = false }) {
-  const key = recordKeyForDate(date);
-  let base = refresh ? await fetchDay(date) : state.records[key];
-  let nextData = normalizeDay(mutate(base.data), date, base.data.generated);
-
-  if (base.exists && isSameDayData(base.data, nextData)) {
-    state.records[key] = base;
-    return;
-  }
-
-  try {
-    const saved = await state.api.putJsonFile(`days/${date}.json`, nextData, {
-      sha: base.sha,
-      message,
-    });
-    state.records[key] = { exists: true, sha: saved.sha, data: nextData };
-  } catch (error) {
-    if (!isConflictError(error)) {
-      throw error;
-    }
-
-    base = await fetchDay(date);
-    nextData = normalizeDay(mutate(base.data), date, base.data.generated);
-    if (base.exists && isSameDayData(base.data, nextData)) {
-      state.records[key] = base;
-      return;
-    }
-
-    const saved = await state.api.putJsonFile(`days/${date}.json`, nextData, {
-      sha: base.sha,
-      message,
-    });
-    state.records[key] = { exists: true, sha: saved.sha, data: nextData };
-  }
+async function persistDayMutation({ date, mutate, message }) {
+  const saved = await mutateDay(state.api, date, mutate, message);
+  const key = date === state.dates.today ? "today" : "tomorrow";
+  state.records[key] = saved;
 }
 
-function makeDayDescriptor({ key, mutate, message }) {
-  const date = state.dates[key];
+function makeDayDescriptor({ key, date = state.dates[key], mutate, message }) {
   return {
     optimistic() {
       state.records[key] = {
@@ -251,71 +183,65 @@ function makeDayDescriptor({ key, mutate, message }) {
         data: normalizeDay(mutate(state.records[key].data), date, state.records[key].data.generated),
       };
     },
-    async persist(refresh) {
-      await persistDayMutation({ date, mutate, message, refresh });
+    async persist() {
+      await persistDayMutation({ date, mutate, message });
     },
   };
 }
 
-function makeMoveDescriptor(task) {
-  const movedTask = prepareTaskForTomorrow(task, state.dates.today);
-  const message = `あしたへ: ${task.name}`;
-
+function makeMoveDescriptor(key, task) {
+  const otherKey = key === "today" ? "tomorrow" : "today";
+  const from = state.dates[key];
+  const to = state.dates[otherKey];
+  const movedTask = {
+    ...prepareTaskForTomorrow(task, from),
+    revision: taskRevision(task) + 1,
+  };
   return {
     optimistic() {
-      state.records.tomorrow = {
-        ...state.records.tomorrow,
-        data: ensureTaskAtEnd(state.records.tomorrow.data, movedTask),
+      state.records[otherKey] = {
+        ...state.records[otherKey],
+        data: ensureTaskAtEnd(state.records[otherKey].data, movedTask),
       };
-      state.records.today = {
-        ...state.records.today,
-        data: removeTask(state.records.today.data, task.id),
+      state.records[key] = {
+        ...state.records[key],
+        data: removeTask(state.records[key].data, task.id),
       };
     },
-    async persist(refresh) {
-      await persistDayMutation({
-        date: state.dates.tomorrow,
-        mutate: (day) => ensureTaskAtEnd(day, movedTask),
-        message,
-        refresh,
-      });
-      await persistDayMutation({
-        date: state.dates.today,
-        mutate: (day) => removeTask(day, task.id),
-        message,
-        refresh,
-      });
+    async persist() {
+      const result = await moveTask(state.api, { from, to, taskId: task.id });
+      state.records[key] = result.source;
+      state.records[otherKey] = result.destination;
     },
   };
 }
 
 async function runDescriptor(descriptor, { optimistic = true } = {}) {
   state.isSaving = true;
+  state.saveState = "saving";
   state.pendingRetry = null;
-  if (optimistic) {
-    descriptor.optimistic();
-  }
+  if (optimistic) descriptor.optimistic();
   render();
 
   try {
-    await descriptor.persist(true);
+    await descriptor.persist();
     state.pendingRetry = null;
+    state.saveState = "saved";
   } catch (error) {
-    if (error instanceof GithubAuthError) {
-      state.isSaving = false;
-      showSetup(AUTH_EXPIRED_MESSAGE);
-      return;
-    }
     state.pendingRetry = descriptor;
+    state.saveState = "unsaved";
+    if (error instanceof GithubAuthError) showSetup(AUTH_EXPIRED_MESSAGE);
   } finally {
     state.isSaving = false;
-    if (!elements.appView.hidden) {
-      render();
-    }
+    if (!elements.appView.hidden) render();
+  }
+  if (!state.pendingRetry && (state.refreshRequested || state.dates.today !== toLocalDateString())) {
+    await loadApp({ background: true });
   }
 }
 
 function handleToggle(key, task) {
+  if (!canStartAction()) return;
   const targetDone = !task.done;
   const descriptor = makeDayDescriptor({
     key,
@@ -325,11 +251,13 @@ function handleToggle(key, task) {
   runDescriptor(descriptor);
 }
 
-function handleMove(task) {
-  runDescriptor(makeMoveDescriptor(task));
+function handleMove(key, task) {
+  if (!canStartAction()) return;
+  runDescriptor(makeMoveDescriptor(key, task));
 }
 
 function handleAdd(key, input, errorElement) {
+  if (!canStartAction()) return;
   const name = input.value.trim();
   if (!name) {
     errorElement.textContent = "やることをかいてね";
@@ -359,7 +287,7 @@ function createTaskCard(key, task) {
   check.textContent = task.done ? "✓" : "";
   check.setAttribute("aria-pressed", String(Boolean(task.done)));
   check.setAttribute("aria-label", `${task.name}を${task.done ? "未完了に戻す" : "できたにする"}`);
-  check.disabled = state.isSaving || Boolean(state.pendingRetry);
+  check.disabled = state.isLoading || state.isSaving || Boolean(state.pendingRetry);
   check.addEventListener("click", () => handleToggle(key, task));
 
   const typeIcon = document.createElement("span");
@@ -367,20 +295,34 @@ function createTaskCard(key, task) {
   typeIcon.textContent = task.type === "routine" ? "↻" : "★";
   typeIcon.setAttribute("aria-hidden", "true");
 
-  const name = document.createElement("span");
-  name.className = "task-name";
+  const name = document.createElement("button");
+  name.type = "button";
+  name.className = "task-name task-name-button";
   name.textContent = task.name;
+  name.setAttribute("aria-label", `名前を変更: ${task.name}`);
+  name.title = "押して名前を変更";
+  name.disabled = state.isLoading || state.isSaving || Boolean(state.pendingRetry);
+  name.addEventListener("click", () => {
+    if (!canStartAction()) return;
+    state.editing = { key, task, date: state.dates[key] };
+    elements.editInput.value = task.name;
+    elements.editError.textContent = "";
+    elements.editNote.textContent = task.type === "routine" ? "この日の名前だけ変わるよ" : "";
+    elements.editDialog.showModal();
+    elements.editInput.focus();
+    elements.editInput.select();
+  });
 
   card.append(check, typeIcon, name);
 
-  if (key === "today") {
+  {
     const send = document.createElement("button");
     send.type = "button";
     send.className = "send-button";
-    send.textContent = "→";
-    send.setAttribute("aria-label", "あしたへおくる");
-    send.disabled = state.isSaving || Boolean(state.pendingRetry);
-    send.addEventListener("click", () => handleMove(task));
+    send.textContent = key === "today" ? "→" : "←";
+    send.setAttribute("aria-label", key === "today" ? "あしたへおくる" : "きょうへもどす");
+    send.disabled = state.isLoading || state.isSaving || Boolean(state.pendingRetry);
+    send.addEventListener("click", () => handleMove(key, task));
     card.append(send);
   }
 
@@ -436,7 +378,7 @@ function render() {
   renderCandies();
   renderMobilePage();
 
-  const mutationsDisabled = state.isSaving || Boolean(state.pendingRetry);
+  const mutationsDisabled = state.isLoading || state.isSaving || Boolean(state.pendingRetry);
   for (const control of [
     elements.todayInput,
     elements.tomorrowInput,
@@ -446,7 +388,10 @@ function render() {
     control.disabled = mutationsDisabled;
   }
 
-  elements.saveStatus.textContent = state.isSaving ? "保存中" : "";
+  elements.saveStatus.textContent = state.isLoading ? "更新中…" : state.refreshError
+    ? "更新できなかったよ" : { saving: "保存中…", saved: "保存済み", unsaved: "未保存" }[state.saveState];
+  elements.saveStatus.dataset.state = state.saveState;
+  elements.refreshDay.disabled = mutationsDisabled;
   elements.saveError.hidden = !state.pendingRetry;
   elements.saveErrorMessage.textContent = state.pendingRetry ? SAVE_ERROR_MESSAGE : "";
   elements.retrySave.disabled = state.isSaving;
@@ -468,7 +413,11 @@ elements.setupForm.addEventListener("submit", async (event) => {
     await candidate.verifyRepository();
     localStorage.setItem(TOKEN_STORAGE_KEY, token);
     elements.tokenInput.value = "";
-    await loadApp();
+    if (state.pendingRetry) {
+      state.api = candidate;
+      showApp();
+      await runDescriptor(state.pendingRetry, { optimistic: false });
+    } else await loadApp();
   } catch {
     elements.setupError.textContent = "この合鍵ではひらけなかったよ。もういちどたしかめてね";
     elements.tokenSubmit.disabled = false;
@@ -517,6 +466,61 @@ elements.tomorrowTab.addEventListener("click", () => {
   state.mobilePage = "tomorrow";
   renderMobilePage();
 });
+
+elements.editCancel.addEventListener("click", () => elements.editDialog.close());
+elements.editDialog.addEventListener("close", () => {
+  state.editing = null;
+  if (state.refreshRequested && !state.isSaving) loadApp({ background: true });
+});
+elements.editForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  const editing = state.editing;
+  if (!editing) return;
+  const name = elements.editInput.value.trim();
+  if (!name || name.length > 120) {
+    elements.editError.textContent = "名前は1〜120文字でかいてね";
+    return;
+  }
+  if (name === editing.task.name) {
+    elements.editDialog.close();
+    return;
+  }
+  const descriptor = makeDayDescriptor({
+    key: editing.key,
+    date: editing.date,
+    mutate: (day) => renameTask(day, editing.task.id, name),
+    message: `名前を変更: ${name}`,
+  });
+  // Finish the edit against the day where it began, then perform a queued rollover.
+  state.editing = null;
+  runDescriptor(descriptor);
+  elements.editDialog.close();
+});
+
+function requestRefresh() {
+  if (document.visibilityState === "hidden") return;
+  loadApp({ background: Boolean(state.records.today) });
+}
+elements.refreshDay.addEventListener("click", requestRefresh);
+document.addEventListener("visibilitychange", requestRefresh);
+window.addEventListener("focus", requestRefresh);
+window.addEventListener("online", requestRefresh);
+window.addEventListener("beforeunload", (event) => {
+  if (state.isSaving || state.pendingRetry) {
+    event.preventDefault();
+    event.returnValue = "";
+  }
+});
+
+function scheduleMidnight() {
+  const now = new Date();
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  window.setTimeout(() => {
+    requestRefresh();
+    scheduleMidnight();
+  }, midnight.getTime() - now.getTime() + 50);
+}
+scheduleMidnight();
 
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {

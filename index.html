@@ -102,12 +102,28 @@
           </section>
         </div>
 
-        <p id="save-status" class="sr-only" aria-live="polite"></p>
+        <div class="sync-line">
+          <p id="save-status" role="status" aria-live="polite">保存済み</p>
+          <button id="refresh-day" class="text-button" type="button" aria-label="今日と明日を更新">更新</button>
+        </div>
         <div id="save-error" class="save-error" role="alert" hidden>
           <span id="save-error-message"></span>
           <button id="retry-save" type="button">もういちど</button>
         </div>
       </section>
+      <dialog id="edit-dialog" aria-labelledby="edit-title">
+        <form id="edit-form" novalidate>
+          <h2 id="edit-title">名前をなおす</h2>
+          <label class="sr-only" for="edit-input">用事の名前</label>
+          <input id="edit-input" type="text" maxlength="120" autocomplete="off" />
+          <p id="edit-note" class="edit-note"></p>
+          <p id="edit-error" class="input-error" role="alert"></p>
+          <div class="edit-actions">
+            <button id="edit-cancel" class="text-button" type="button">やめる</button>
+            <button class="primary-button" type="submit">保存</button>
+          </div>
+        </form>
+      </dialog>
     </main>
 
     <script type="module" src="./js/app.mjs"></script>

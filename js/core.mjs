@@ -99,15 +99,19 @@ export function generateTodayData({
   existingDay,
   routines,
   previousDay,
+  historyDays = previousDay ? [previousDay] : [],
   today,
   idFactory = createTaskId,
 }) {
   const existing = normalizeDay(existingDay, today, false);
-  const existingTasks = existing.tasks;
+  const latest = latestTaskOccurrences([...historyDays, existing]);
+  const existingTasks = [...new Map(existing.tasks
+    .filter((task) => latest.get(task.id)?.date <= today)
+    .map((task) => [task.id, { ...latest.get(task.id).task }])).values()];
   const consumedExistingIds = new Set();
   const routineTasks = [];
 
-  for (const routine of Array.isArray(routines) ? routines : []) {
+  for (const routine of !existing.generated && Array.isArray(routines) ? routines : []) {
     if (!routine || routine.days !== "daily" || !routine.id || !routine.name) {
       continue;
     }
@@ -129,11 +133,12 @@ export function generateTodayData({
     .map((task) => ({ ...task }));
   const knownIds = new Set([...routineTasks, ...untouchedExisting].map((task) => task.id));
 
-  const carriedTasks = normalizeDay(previousDay, previousDay?.date || today, true).tasks
-    .filter((task) => task.type === "single" && task.done === false && !knownIds.has(task.id))
-    .map((task) => ({
+  const carriedTasks = [...latest.values()]
+    .filter(({ task, date }) => date < today && task.type === "single" && task.done === false && !knownIds.has(task.id))
+    .sort((left, right) => left.date.localeCompare(right.date))
+    .map(({ task, date }) => ({
       ...task,
-      carriedFrom: task.carriedFrom || previousDay.date,
+      carriedFrom: task.carriedFrom || date,
     }));
 
   return {
@@ -141,17 +146,62 @@ export function generateTodayData({
     version: DAY_FILE_VERSION,
     date: today,
     generated: true,
+    carryVersion: 2,
     tasks: [...routineTasks, ...carriedTasks, ...untouchedExisting],
   };
 }
 
 export function setTaskDone(day, taskId, done) {
+  return updateTask(day, taskId, { done: Boolean(done) });
+}
+
+export function taskRevision(task) {
+  return Number.isSafeInteger(task?.revision) && task.revision >= 0 ? task.revision : 0;
+}
+
+// The revision also identifies the destination of an interrupted two-file move.
+// Legacy tasks have revision 0; their most recent dated occurrence wins.
+export function latestTaskOccurrences(days) {
+  const latest = new Map();
+  for (const day of days) {
+    if (!day || !/^\d{4}-\d{2}-\d{2}$/.test(day.date)) continue;
+    for (const task of day.tasks || []) {
+      if (!task?.id) continue;
+      const previous = latest.get(task.id);
+      if (!previous || taskRevision(task) > taskRevision(previous.task) ||
+          (taskRevision(task) === taskRevision(previous.task) && day.date >= previous.date)) {
+        latest.set(task.id, { task, date: day.date });
+      }
+    }
+  }
+  return latest;
+}
+
+export function visibleDays(days) {
+  const latest = latestTaskOccurrences(days);
+  return days.map((day) => ({
+    ...day,
+    tasks: [...new Map(day.tasks.filter((task) => latest.get(task.id)?.date === day.date)
+      .map((task) => [task.id, { ...latest.get(task.id).task }])).values()],
+  }));
+}
+
+function updateTask(day, taskId, changes) {
+  const task = day.tasks.find((item) => item.id === taskId);
+  if (!task) throw new Error("この用事は別の端末で移動したみたい。画面を開き直してね");
+  if (Object.entries(changes).every(([key, value]) => task[key] === value)) return day;
   return {
     ...day,
     tasks: day.tasks.map((task) =>
-      task.id === taskId ? { ...task, done: Boolean(done) } : { ...task },
+      task.id === taskId ? { ...task, ...changes, revision: taskRevision(task) + 1 } : { ...task },
     ),
   };
+}
+
+export function renameTask(day, taskId, name) {
+  const trimmed = name.trim();
+  if (!trimmed || trimmed.length > 120) throw new Error("名前は1〜120文字でかいてね");
+  return updateTask(day, taskId, { name: trimmed });
 }
 
 export function ensureTaskAtEnd(day, task) {

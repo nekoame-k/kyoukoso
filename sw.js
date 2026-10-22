@@ -1,4 +1,4 @@
-const CACHE_NAME = "kyoukoso-shell-v1";
+const CACHE_NAME = "kyoukoso-shell-v2";
 const APP_SHELL = [
   "./",
   "./index.html",
@@ -6,6 +6,7 @@ const APP_SHELL = [
   "./manifest.webmanifest",
   "./js/app.mjs",
   "./js/core.mjs",
+  "./js/day-store.mjs",
   "./js/github-api.mjs",
   "./assets/hoshinoko-day.svg",
   "./assets/hoshinoko-night.svg",
