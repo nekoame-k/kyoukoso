@@ -311,6 +311,7 @@ function createTaskCard(key, task) {
     elements.editDialog.showModal();
     elements.editInput.focus();
     elements.editInput.select();
+      resumeEdit();
   });
 
   card.append(check, typeIcon, name);
@@ -467,6 +468,70 @@ elements.tomorrowTab.addEventListener("click", () => {
   renderMobilePage();
 });
 
+// Only a short press entirely outside the visible panel dismisses one layer.
+function onPaperEdge(panel, back = () => panel.close(), surface = panel, visible = () => true) {
+  let start;
+  function outside(e) {
+    const b = panel.getBoundingClientRect();
+    return e.clientX < b.left || e.clientX >= b.right || e.clientY < b.top || e.clientY >= b.bottom;
+  }
+  surface.addEventListener('pointerdown', e => {
+    start = undefined;
+    if (visible() && e.button === 0 && e.isPrimary && outside(e)) {
+      start = {id:e.pointerId, x:e.clientX, y:e.clientY, released:false};
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+  surface.addEventListener('pointerup', e => {
+    if (!start || start.id !== e.pointerId) return;
+    start.released = outside(e) && Math.hypot(e.clientX-start.x,e.clientY-start.y)<10;
+    e.stopPropagation();
+  }, true);
+  function reset(){ start = undefined; }
+  surface.addEventListener('pointercancel',reset,true);
+  surface.addEventListener('close',reset);
+  surface.addEventListener('click', e => {
+    const press = start;
+    reset();
+    if (!press || !e.detail) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (press.released && visible()) back();
+  },true);
+}
+// An outside press parks unfinished edits in this tab only. Explicit cancel/save still discard.
+function pendingFields(dialog, getKey, afterRestore = () => {}) {
+  const drafts = new Map();
+  const fields = () => Array.from(dialog.querySelectorAll('input:not([type=file]):not([type=password]),select,textarea'));
+  onPaperEdge(dialog, () => {
+    const all = fields();
+    if (all.length) drafts.set(getKey(), {
+      values: all.map(e=>[e.value,e.checked,e.selectionStart,e.selectionEnd,e.scrollTop]),
+      active: all.indexOf(document.activeElement), top: dialog.scrollTop
+    });
+    dialog.close();
+  });
+  return () => {
+    const k = getKey(), draft = drafts.get(k);
+    if (!draft) return;
+    drafts.delete(k);
+    const all = fields();
+    all.forEach((e,i)=>{
+      const saved=draft.values[i];
+      if (!saved) return;
+      const [value,checked,start,end,top]=saved;
+      if (e.type==='radio'||e.type==='checkbox') e.checked=checked;
+      else e.value=value;
+      if (start!=null) e.setSelectionRange(start,end);
+      e.scrollTop=top;
+    });
+    afterRestore();
+    all[draft.active]?.focus({preventScroll:true});
+    dialog.scrollTop=draft.top;
+  };
+}
+const resumeEdit=pendingFields(elements.editDialog,()=>[state.editing.date,state.editing.task.id].join('/'));
 elements.editCancel.addEventListener("click", () => elements.editDialog.close());
 elements.editDialog.addEventListener("close", () => {
   state.editing = null;
